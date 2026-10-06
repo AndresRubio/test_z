@@ -2,7 +2,7 @@
 
 Status: implemented — reviewed 2026-07-10
 
-**Parent:** `docs/specs/assistant/PRD.md` · **Implements:** ingest half of `docs/specs/assistant/issues/02-ingest-and-retrieval.md` · **References:** ADR 0001 (BM25-first behind a seam), `CONTEXT.md` (glossary)
+**Parent:** `docs/specs/assistant/PRD.md` · **Implements:** ingest half of `docs/specs/assistant/issues/02-ingest-and-retrieval.md` · **References:** ADR 0001 (BM25-first behind a seam), `GLOSSARY.md` (glossary)
 
 ## Outcome (review of 2026-07-10)
 
@@ -46,7 +46,7 @@ The Assistant is an offline PoC: a `POST /chat` API that answers pet-supplies qu
 
 Ingest is the stage that turns the raw `product_catalog_dataset.json` into a clean, Site-scoped corpus the Retriever can search and the Generator can trust. The dataset ships with deliberate quality traps — handling them is a grading criterion ("data awareness"). This plan builds ingest so that every trap is handled by an explicit, tested policy, Internal Fields can never leak into a response, and the cleaned output is equally consumable by today's BM25 index and a future vector/hybrid retriever. That last point is the "keep data clean for the next step" goal.
 
-**Domain vocabulary (from `CONTEXT.md`):** *Site* (one shop; sets catalog subset, language, currency; catalogs disjoint) · *Product* (marketing entity) · *Variant* (purchasable unit; one row = one Variant on one Site) · *Pet Type* (DOGS/CATS) · *Internal Fields* (`margin_pct`, `monthly_sales_units`, `revenue_last_30d`, raw `stock_units` — never in an API response) · *Retriever* (candidate Variants within a Site; BM25 now, seam for vector/hybrid) · *Product Card* (curated, customer-safe view of a Variant).
+**Domain vocabulary (from `GLOSSARY.md`):** *Site* (one shop; sets catalog subset, language, currency; catalogs disjoint) · *Product* (marketing entity) · *Variant* (purchasable unit; one row = one Variant on one Site) · *Pet Type* (DOGS/CATS) · *Internal Fields* (`margin_pct`, `monthly_sales_units`, `revenue_last_30d`, raw `stock_units` — never in an API response) · *Retriever* (candidate Variants within a Site; BM25 now, seam for vector/hybrid) · *Product Card* (curated, customer-safe view of a Variant).
 
 **The dataset:** 300 rows = Variants, one flat JSON array, 22 fields. Cleanly segmented into 3 Sites × 100 — Site 1 (de-DE, EUR), Site 3 (en-GB, GBP), Site 15 (es-ES, EUR); catalogs disjoint; 150 DOGS / 150 CATS. 154 distinct Products (~1.95 Variants each). Core identity/segmentation fields 100% populated; food-only fields (`ingredients`, `feeding_recommendations`) empty in 77 / 86 rows.
 
@@ -129,4 +129,4 @@ Plain-function tests run each policy against the real `product_catalog_dataset.j
 
 ## References
 
-PRD (`docs/specs/assistant/PRD.md`) · Issue 02 (`docs/specs/assistant/issues/02-ingest-and-retrieval.md`) · ADR 0001 (`docs/adr/0001-bm25-first-retrieval-behind-a-seam.md`) · Glossary (`CONTEXT.md`)
+PRD (`docs/specs/assistant/PRD.md`) · Issue 02 (`docs/specs/assistant/issues/02-ingest-and-retrieval.md`) · ADR 0001 (`docs/adr/0001-bm25-first-retrieval-behind-a-seam.md`) · Glossary (`GLOSSARY.md`)

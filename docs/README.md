@@ -17,7 +17,7 @@ How this folder is organized:
   guardrail → write-up), each with the acceptance criteria it shipped
   against. All done; kept as the record of how the work was sequenced.
 
-Suggested reading order for a reviewer: root `README.md` → `CONTEXT.md`
+Suggested reading order for a reviewer: root `README.md` → `GLOSSARY.md`
 (domain vocabulary) → `docs/adr/` → `docs/specs/assistant/PRD.md` → the dated
 design docs for whichever feature you are looking at.
 
