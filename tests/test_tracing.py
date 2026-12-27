@@ -119,3 +119,23 @@ async def test_ollama_chat_emits_llm_span_with_token_counts():
     assert llm_span["llm.token_count.completion"] == 5
     assert llm_span["input.value"] == "hello"
     assert llm_span["output.value"] == "hi"
+
+
+async def test_streaming_flow_emits_the_same_spans():
+    scored = [ScoredVariant(variant=make_variant(), score=2.5)]
+    service = ChatService(
+        judge=FakeJudge(),
+        retriever=FakeRetriever(scored),
+        llm=FakeLLM(deltas=["an ", "answer"]),
+        repository=CatalogRepository([make_variant()]),
+        settings=Settings(_env_file=None),
+    )
+    async for _ in service.handle_stream(1, "toy for my dog"):
+        pass
+    spans = _finished()
+    chat = spans["chat"].attributes
+    assert chat["input.value"] == "toy for my dog"
+    assert chat["output.value"] == "an answer"
+    assert chat["site_id"] == 1
+    assert spans["retrieve"].attributes["retrieval.documents.0.document.id"] == "1.0"
+    assert spans["retrieve"].parent.span_id == spans["chat"].context.span_id

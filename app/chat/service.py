@@ -41,6 +41,18 @@ class ChatResult:
     products: list[ScoredVariant] = field(default_factory=list)
 
 
+@dataclass
+class _Retrieval:
+    """What the stages before generation decided for one turn. A
+    ``static_answer`` ends the turn there; without one, ``candidates`` go to
+    the Generator."""
+
+    locale: str
+    static_answer: str | None = None
+    candidates: list[ScoredVariant] = field(default_factory=list)
+    greeting: bool = False
+
+
 def _history_messages(history: list[ChatTurn] | None) -> list[dict[str, str]]:
     """Prior turns as plain chat messages for the Generator (system, *history,
     user). Validated by ChatRequest; the server keeps no copy — stateless
@@ -78,14 +90,14 @@ class ChatService:
             set_output(chat_span, result.answer)
             return result
 
-    async def _handle_inner(
-        self, site_id: int, query: str, history: list[ChatTurn] | None = None
-    ) -> ChatResult:
+    async def _run_until_generation(self, site_id: int, query: str) -> _Retrieval:
+        """Site -> greeting -> Judge -> Retriever: the stages the blocking and
+        the streaming path share."""
         site = self._repository.site_for(site_id)  # UnknownSiteError -> 404
 
         if is_greeting(query):
             logger.info("greeting fast-path", extra={"site_id": site_id})
-            return ChatResult(answer=GREETINGS[site.locale])
+            return _Retrieval(site.locale, static_answer=GREETINGS[site.locale], greeting=True)
 
         # TO_EXPLAIN — the Judge (and the Retriever below) sees ONLY the current
         # query, never `history`; both were built for one self-contained query.
@@ -100,8 +112,15 @@ class ChatService:
         # 2026-07-11-conversational-improvements-design.md § Multi-turn & follow-ups.
         if not await self._timed("judge", self._judge.is_on_topic(query)):
             logger.info("judge declined query", extra={"site_id": site_id})
-            return ChatResult(answer=DECLINES[site.locale])
+            return _Retrieval(site.locale, static_answer=DECLINES[site.locale])
 
+        candidates = await self._retrieve(site_id, query)
+        if not candidates:
+            logger.info("no Variants matched", extra={"site_id": site_id})
+            return _Retrieval(site.locale, static_answer=NO_MATCH_ANSWERS[site.locale])
+        return _Retrieval(site.locale, candidates=candidates)
+
+    async def _retrieve(self, site_id: int, query: str) -> list[ScoredVariant]:
         with span("retrieve", "RETRIEVER", input_value=query) as retrieve_span:
             candidates = await self._timed(
                 "retrieve", self._retriever.retrieve(site_id, query, self._settings.top_k)
@@ -110,9 +129,14 @@ class ChatService:
                 retrieve_span,
                 [(c.variant.variant_id, c.variant.product_name, c.score) for c in candidates],
             )
-        if not candidates:
-            logger.info("no Variants matched", extra={"site_id": site_id})
-            return ChatResult(answer=NO_MATCH_ANSWERS[site.locale])
+        return candidates
+
+    async def _handle_inner(
+        self, site_id: int, query: str, history: list[ChatTurn] | None = None
+    ) -> ChatResult:
+        turn = await self._run_until_generation(site_id, query)
+        if turn.static_answer is not None:
+            return ChatResult(answer=turn.static_answer)
 
         # TO_EXPLAIN — the safetynet is strong structurally (Internal Fields
         # cannot leak, Sites are hard-partitioned) but thin behaviourally: once
@@ -127,82 +151,38 @@ class ChatService:
         # (grounding/leak/locale check, applied here and before the streaming
         # `done`) and/or an injection classifier before the prompt. See
         # docs/specs/conversation/2026-07-11-conversational-improvements-design.md § Safetynet.
-        context = render_product_context(candidates, self._settings.context_chars_per_product)
-        answer = await self._timed(
-            "generate",
-            self._llm.chat(
-                model=self._settings.chat_model,
-                system=generation_system(site.locale),
-                user=generation_user_prompt(query, context),
-                temperature=self._settings.temperature,
-                history=_history_messages(history),
-            ),
-        )
-        return ChatResult(answer=answer, products=candidates)
+        request = self._generation_request(turn, query, history)
+        answer = await self._timed("generate", self._llm.chat(**request))
+        return ChatResult(answer=answer, products=turn.candidates)
 
     async def handle_stream(
         self, site_id: int, query: str, history: list[ChatTurn] | None = None
     ) -> AsyncIterator[BaseModel]:
-        """Streaming twin of handle(): same Judge/Retriever stages and spans,
-        but yields validated SSE event models instead of one ChatResult.
+        """Streaming twin of handle(): same stages before generation, but yields
+        validated SSE event models instead of one ChatResult.
         Raises only before the first event — after that, failures become a
         terminal ErrorEvent because HTTP 200 is already on the wire."""
         with span("chat", "CHAIN", input_value=query) as chat_span:
             chat_span.set_attribute("site_id", site_id)
-            site = self._repository.site_for(site_id)  # UnknownSiteError -> 404
-
-            if is_greeting(query):
-                logger.info("greeting fast-path", extra={"site_id": site_id})
-                answer = GREETINGS[site.locale]
-                pace = self._settings.greeting_stream_delay_seconds
-                for i, delta in enumerate(_word_deltas(answer)):
-                    if i and pace:
-                        await asyncio.sleep(pace)  # visible typing cadence
-                    yield TokenEvent(delta=delta)
-                set_output(chat_span, answer)
-                yield DoneEvent(answer=answer)
+            turn = await self._run_until_generation(site_id, query)
+            if turn.static_answer is not None:
+                if turn.greeting:
+                    async for event in self._type_out(turn.static_answer):
+                        yield event
+                set_output(chat_span, turn.static_answer)
+                yield DoneEvent(answer=turn.static_answer)
                 return
 
-            # Judge and Retriever see only the current query, never `history` —
-            # see the TO_EXPLAIN in _handle_inner; the same trade-off applies here.
-            if not await self._timed("judge", self._judge.is_on_topic(query)):
-                logger.info("judge declined query", extra={"site_id": site_id})
-                answer = DECLINES[site.locale]
-                set_output(chat_span, answer)
-                yield DoneEvent(answer=answer)
-                return
-
-            with span("retrieve", "RETRIEVER", input_value=query) as retrieve_span:
-                candidates = await self._timed(
-                    "retrieve", self._retriever.retrieve(site_id, query, self._settings.top_k)
-                )
-                set_retrieved_documents(
-                    retrieve_span,
-                    [(c.variant.variant_id, c.variant.product_name, c.score) for c in candidates],
-                )
-            if not candidates:
-                logger.info("no Variants matched", extra={"site_id": site_id})
-                answer = NO_MATCH_ANSWERS[site.locale]
-                set_output(chat_span, answer)
-                yield DoneEvent(answer=answer)
-                return
-
-            cards = [ProductCard.from_scored(c) for c in candidates]
+            cards = [ProductCard.from_scored(c) for c in turn.candidates]
             yield RetrievedEvent(
                 retrieved_products=RetrievedProducts(products=cards, count=len(cards))
             )
 
-            context = render_product_context(candidates, self._settings.context_chars_per_product)
+            request = self._generation_request(turn, query, history)
             parts: list[str] = []
             started = time.perf_counter()
             try:
-                deltas = self._llm.chat_stream(
-                    model=self._settings.chat_model,
-                    system=generation_system(site.locale),
-                    user=generation_user_prompt(query, context),
-                    temperature=self._settings.temperature,
-                    history=_history_messages(history),
-                )
+                deltas = self._llm.chat_stream(**request)
                 async with aclosing(deltas):
                     async for delta in deltas:
                         parts.append(delta)
@@ -226,6 +206,25 @@ class ChatService:
             answer = "".join(parts)
             set_output(chat_span, answer)
             yield DoneEvent(answer=answer)
+
+    def _generation_request(
+        self, turn: _Retrieval, query: str, history: list[ChatTurn] | None
+    ) -> dict:
+        context = render_product_context(turn.candidates, self._settings.context_chars_per_product)
+        return {
+            "model": self._settings.chat_model,
+            "system": generation_system(turn.locale),
+            "user": generation_user_prompt(query, context),
+            "temperature": self._settings.temperature,
+            "history": _history_messages(history),
+        }
+
+    async def _type_out(self, answer: str) -> AsyncIterator[TokenEvent]:
+        pace = self._settings.greeting_stream_delay_seconds
+        for i, delta in enumerate(_word_deltas(answer)):
+            if i and pace:
+                await asyncio.sleep(pace)  # visible typing cadence
+            yield TokenEvent(delta=delta)
 
     async def _timed(self, stage: str, coro):
         started = time.perf_counter()
