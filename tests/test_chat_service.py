@@ -268,3 +268,38 @@ async def test_stream_history_reaches_the_generator_with_unchanged_event_shape()
     assert events[-1] == DoneEvent(answer="Try Test Product")
     assert llm.calls[-1]["history"] == HISTORY_AS_MESSAGES
     assert judge.calls == ["what about the wet one?"]  # current query only
+
+
+@pytest.mark.parametrize(
+    ("query", "verdict"),
+    [("Hallo", True), ("weather?", False), ("purple unicorn saddle", True)],
+)
+async def test_both_paths_give_the_same_static_answer(query, verdict):
+    settings = Settings(_env_file=None, greeting_stream_delay_seconds=0)
+    service, _, _, llm = _service(verdict=verdict, results=[], settings=settings)
+    result = await service.handle(1, query)
+    events = await _events(service, 1, query)
+    assert events[-1] == DoneEvent(answer=result.answer)
+    assert llm.calls == []
+
+
+async def test_both_paths_send_the_generator_the_same_request():
+    scored = [ScoredVariant(variant=make_variant(), score=2.0)]
+    llm = FakeLLM(responses=["ok"], deltas=["ok"])
+    service, _, _, _ = _service(results=scored, llm=llm)
+    await service.handle(1, "Hundefutter", history=HISTORY)
+    async for _ in service.handle_stream(1, "Hundefutter", history=HISTORY):
+        pass
+    blocking, streaming = llm.calls
+    for key in ("model", "system", "user", "temperature", "history"):
+        assert blocking[key] == streaming[key]
+
+
+async def test_stream_judge_failure_raises_before_any_event():
+    class DownJudge:
+        async def is_on_topic(self, query):
+            raise LLMUnavailableError("down")
+
+    service = ChatService(DownJudge(), FakeRetriever([]), FakeLLM(), _repository(), SETTINGS)
+    with pytest.raises(LLMUnavailableError):
+        await anext(service.handle_stream(1, "Hundefutter"))

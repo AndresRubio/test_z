@@ -22,6 +22,7 @@ design rationale in `docs/adr/`, and the graded write-up in `README.md`.
 ## Commands
 
 ```bash
+scripts/check.sh                          # lint + tests; CI runs this
 uv sync                                   # provision Python 3.12 venv + deps
 uv sync --extra semantic                  # optional: hybrid retrieval (sentence-transformers)
 uv run pytest                             # full suite — offline, no Ollama needed

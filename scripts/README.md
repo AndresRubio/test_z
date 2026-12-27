@@ -1,5 +1,14 @@
 # Scripts
 
+## `check.sh`
+
+Ruff and the offline test suite. CI (`.github/workflows/check.yml`) runs this
+same script.
+
+```bash
+scripts/check.sh
+```
+
 ## `smoke.sh`
 
 A manual end-to-end smoke test. It curls a running server through the full

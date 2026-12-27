@@ -83,7 +83,7 @@ trade-off and the alternatives with their costs:
   keeps its token counts; `set_output` receives the accumulated text.
 - **`ChatService.handle_stream(site_id, query)`** (`app/chat/service.py`):
   async generator yielding event models. Site resolution, Judge, and
-  Retriever run exactly as in `_handle_inner` — same spans, same `_timed`
+  Retriever run in `_run_until_generation`, shared with `handle`, with the same spans and `_timed`
   stage logging. Yields `RetrievedEvent` after retrieval, `TokenEvent` per
   delta, `DoneEvent` last.
 - **Route** (`app/api/routes.py`): `if payload.stream: return
